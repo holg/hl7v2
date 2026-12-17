@@ -109,11 +109,6 @@ host, and the shells only draw it.
   library in a signed app, Metal underneath, touch gestures (two fingers
   scroll slices and set the level, pinch zooms), the document picker and
   "Open in dicomscope". Verified on an iPad Pro 10.5" on iOS 17.
-- **For dentists**: a nerve tool that traces the mandibular canal as a
-  yellow tube in millimetres, a local-contrast enhancement in the shader
-  that brings the canal's cortical lines out, and a first semi-automatic
-  canal finder. All of it is an annotation aid the dentist edits, not a
-  detection device.
 
 ```sh
 cd demo/dicomscope && trunk serve                                             # browser, http://localhost:8080

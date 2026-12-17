@@ -5,7 +5,6 @@ use crate::session::{DocumentContent, FhirText, Session};
 use dicomscope_core::dicom::TagRow;
 use dicomscope_core::link::{ChainFinding, KeyConflict, LinkPath, Pair};
 use dicomscope_core::measure::{Measurement, Point};
-use dicomscope_core::nerve::NerveTrace;
 use dicomscope_core::view::Viewport;
 use egui::{Color32, Key, Pos2, RichText, TextureHandle, Ui};
 use hl7kit::order::OrderField;
@@ -52,12 +51,7 @@ pub enum Tool {
     Pan,
     Length,
     Angle,
-    /// Mandibular canal tracing: click points, Finish (or Enter) closes it.
-    Nerve,
 }
-
-/// Yellow, the colour dental software paints the canal in.
-const NERVE: Color32 = Color32::from_rgb(0xff, 0xd7, 0x00);
 
 /// UI-only state that outlives a frame.
 #[derive(Default)]
@@ -71,13 +65,8 @@ pub struct UiState {
     pub gesture: Option<Gesture>,
     pub status: Option<String>,
     pub tool: Tool,
-    /// Points of the measurement or trace being drawn, in source pixels.
+    /// Points of the measurement being drawn, in source pixels.
     pub draft: Vec<Point>,
-    /// A nerve control point being dragged: (trace, point).
-    pub nerve_drag: Option<(usize, usize)>,
-    /// How far the finger travelled in the current press, to tell a tap
-    /// from a pan on a touch screen.
-    pub press_travel: f32,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -159,27 +148,14 @@ pub fn draw(root: &mut Ui, session: &mut Session, state: &mut UiState) -> Action
                 (Tool::Pan, "Pan"),
                 (Tool::Length, "Length"),
                 (Tool::Angle, "Angle"),
-                (Tool::Nerve, "Nerve"),
             ] {
                 if ui.selectable_label(state.tool == t, label).clicked() {
                     state.tool = t;
                     state.draft.clear();
                 }
             }
-            if state.tool == Tool::Nerve
-                && state.draft.len() >= 2
-                && ui.button("Finish nerve").clicked()
-            {
-                session.push_nerve(NerveTrace::new(std::mem::take(&mut state.draft)));
-            }
             if ui.button("Undo").clicked() {
-                if state.tool == Tool::Nerve {
-                    if state.draft.pop().is_none() {
-                        session.remove_last_nerve();
-                    }
-                } else {
-                    session.remove_last_measurement();
-                }
+                session.remove_last_measurement();
             }
             if ui.button("Clear").clicked() {
                 session.clear_measurements();
@@ -200,28 +176,6 @@ pub fn draw(root: &mut Ui, session: &mut Session, state: &mut UiState) -> Action
                 ui.label(RichText::new(&h.name).weak());
             }
         });
-        if state.tool == Tool::Nerve {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Nerve").color(NERVE).strong());
-                ui.label(format!("{} point(s)", state.draft.len()));
-                let two = state.draft.len() >= 2;
-                if ui
-                    .add_enabled(two, egui::Button::new("Find canal"))
-                    .on_hover_text("Tap the two foramina first; follows the dark band between them (f)")
-                    .on_disabled_hover_text("Tap two points on the image first")
-                    .clicked()
-                {
-                    find_canal(session, state);
-                }
-                if ui.add_enabled(two, egui::Button::new("Finish trace")).clicked() {
-                    session.push_nerve(NerveTrace::new(std::mem::take(&mut state.draft)));
-                }
-                if ui.add_enabled(!state.draft.is_empty(), egui::Button::new("Clear points")).clicked() {
-                    state.draft.clear();
-                }
-                ui.weak("tap the mental and the mandibular foramen, then Find canal; or tap along the canal and Finish");
-            });
-        }
         if let Some(e) = &session.error {
             banner(ui, DANGER, e);
         }
@@ -454,63 +408,6 @@ fn image_area(ui: &mut Ui, session: &mut Session, state: &mut UiState, actions: 
                 }
             }
         }
-        Tool::Nerve => {
-            if let Some(p) = pointer.map(to_source) {
-                // Near an existing control point: drag it. Otherwise a
-                // click appends to the trace being drawn.
-                let hit = if state.nerve_drag.is_none()
-                    && response.drag_started_by(egui::PointerButton::Primary)
-                {
-                    let near = 14.0 / (view.scale / ppp).max(1e-3);
-                    session
-                        .nerves()
-                        .iter()
-                        .enumerate()
-                        .flat_map(|(ti, t)| {
-                            t.points.iter().enumerate().map(move |(pi, q)| (ti, pi, *q))
-                        })
-                        .find(|(_, _, q)| dicomscope_core::measure::length_px(*q, p) <= near)
-                        .map(|(ti, pi, _)| (ti, pi))
-                } else {
-                    None
-                };
-                if let Some(h) = hit {
-                    state.nerve_drag = Some(h);
-                }
-                if let Some((ti, pi)) = state.nerve_drag {
-                    if response.dragged_by(egui::PointerButton::Primary) {
-                        session.move_nerve_point(ti, pi, p);
-                    }
-                    if response.drag_stopped_by(egui::PointerButton::Primary) {
-                        state.nerve_drag = None;
-                        session.save_annotations();
-                    }
-                } else if response.clicked_by(egui::PointerButton::Primary) {
-                    state.draft.push(p);
-                } else if response.dragged_by(egui::PointerButton::Primary) && !two_finger {
-                    // A drag that did not start on a point pans, as in Pan;
-                    // a press that barely moved is a tap on a touch screen.
-                    let d = response.drag_delta();
-                    state.press_travel += d.length();
-                    session.view = session.view.pan(d.x * ppp, d.y * ppp);
-                }
-                if response.drag_started_by(egui::PointerButton::Primary) {
-                    state.press_travel = 0.0;
-                }
-                if response.drag_stopped_by(egui::PointerButton::Primary)
-                    && state.nerve_drag.is_none()
-                    && state.press_travel < 6.0
-                    && !response.clicked_by(egui::PointerButton::Primary)
-                {
-                    state.draft.push(p);
-                }
-                if response.double_clicked_by(egui::PointerButton::Primary)
-                    && state.draft.len() >= 2
-                {
-                    session.push_nerve(NerveTrace::new(std::mem::take(&mut state.draft)));
-                }
-            }
-        }
     }
     // Right button windows: horizontal = width, vertical = centre.
     if response.dragged_by(egui::PointerButton::Secondary) {
@@ -591,12 +488,6 @@ fn image_area(ui: &mut Ui, session: &mut Session, state: &mut UiState, actions: 
             state.draft.clear();
             state.tool = Tool::Pan;
         }
-        if pressed(Key::F) && state.tool == Tool::Nerve && state.draft.len() >= 2 {
-            find_canal(session, state);
-        }
-        if pressed(Key::Enter) && state.tool == Tool::Nerve && state.draft.len() >= 2 {
-            session.push_nerve(NerveTrace::new(std::mem::take(&mut state.draft)));
-        }
         if pressed(Key::Delete) || pressed(Key::Backspace) {
             if state.draft.is_empty() {
                 session.remove_last_measurement();
@@ -655,44 +546,6 @@ fn image_area(ui: &mut Ui, session: &mut Session, state: &mut UiState, actions: 
             Color32::from_rgb(0xff, 0xd7, 0x4d),
         );
     };
-    // Nerve canals: a translucent yellow tube of the trace's diameter, its
-    // centre line, control points, and the side and length.
-    let image_w = image.0;
-    let tube_px = |t: &NerveTrace| t.diameter_px(spacing) * view.scale / ppp;
-    let draw_nerve = |painter: &egui::Painter, t: &NerveTrace, settled: bool| {
-        let pts: Vec<Pos2> = t.spline(8).iter().map(|&p| to_screen(p)).collect();
-        if pts.len() < 2 {
-            for p in &pts {
-                painter.circle_filled(*p, 4.0, NERVE);
-            }
-            return;
-        }
-        let alpha = if settled { 110 } else { 60 };
-        painter.add(egui::Shape::line(
-            pts.clone(),
-            egui::Stroke::new(
-                tube_px(t).max(2.0),
-                Color32::from_rgba_unmultiplied(0xff, 0xd7, 0x00, alpha),
-            ),
-        ));
-        painter.add(egui::Shape::line(
-            pts.clone(),
-            egui::Stroke::new(1.0, NERVE),
-        ));
-        for p in &t.points {
-            painter.circle_stroke(to_screen(*p), 4.0, egui::Stroke::new(1.5, NERVE));
-        }
-        if settled {
-            let mid = pts[pts.len() / 2];
-            label(painter, mid, t.label(image_w, spacing));
-        }
-    };
-    for t in session.nerves() {
-        draw_nerve(&painter, t, true);
-    }
-    if state.tool == Tool::Nerve && !state.draft.is_empty() {
-        draw_nerve(&painter, &NerveTrace::new(state.draft.clone()), false);
-    }
     for m in session.measurements() {
         let pts: Vec<Pos2> = m.points().iter().map(|&p| to_screen(p)).collect();
         painter.add(egui::Shape::line(pts.clone(), stroke));
@@ -707,7 +560,7 @@ fn image_area(ui: &mut Ui, session: &mut Session, state: &mut UiState, actions: 
         };
         label(&painter, at, m.label(spacing));
     }
-    if state.draft.len() >= 2 && state.tool != Tool::Nerve {
+    if state.draft.len() >= 2 {
         let pts: Vec<Pos2> = state.draft.iter().map(|&p| to_screen(p)).collect();
         painter.add(egui::Shape::line(
             pts.clone(),
@@ -787,7 +640,6 @@ fn image_area(ui: &mut Ui, session: &mut Session, state: &mut UiState, actions: 
             },
             Tool::Length => "Length: drag from one point to the other · Delete removes the last · Escape back to Pan",
             Tool::Angle => "Angle: click the first ray end, the vertex, then the second ray end · Escape back to Pan",
-            Tool::Nerve => "Nerve: tap the two foramina, then Find canal (f) · or tap along the canal and Finish (Enter) · drag a point to adjust · Undo",
         };
         painter.text(
             rect.left_bottom() + egui::vec2(8.0, -8.0),
@@ -1006,31 +858,7 @@ fn window_panel(ui: &mut Ui, session: &mut Session) {
             ui.weak(format!("file: W {dw:.0} L {dc:.0}"));
         }
     });
-    // Traced canals on this image: adjust the tube diameter.
-    let nerve_count = session.nerves().len();
-    for i in 0..nerve_count {
-        let (label, mut d) = {
-            let t = &session.nerves()[i];
-            (
-                t.label(
-                    session.image().map(|im| im.0).unwrap_or(1),
-                    session.spacing(),
-                ),
-                t.diameter_mm,
-            )
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(NERVE));
-            if ui
-                .add(egui::Slider::new(&mut d, 1.0..=6.0).text("mm"))
-                .changed()
-            {
-                session.set_nerve_diameter(i, d);
-            }
-        });
-    }
-    // Local contrast: makes a canal's cortical lines stand out on a
-    // panoramic image. In the shader, so it costs nothing to toggle.
+    // Local contrast, in the shader, so it costs nothing to toggle.
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut session.enhance, "Enhance local contrast");
         if session.enhance {
@@ -1451,21 +1279,4 @@ fn files_panel(ui: &mut Ui, entries: &[crate::platform::FolderEntry], actions: &
             ui.close();
         }
     }
-}
-
-/// Run the canal finder between the two draft points; the result becomes
-/// an editable trace, the draft is cleared, the status says how sure it is.
-fn find_canal(session: &mut Session, state: &mut UiState) {
-    // First and last point: the two foramina, whatever was tapped between.
-    let (a, b) = (state.draft[0], state.draft[state.draft.len() - 1]);
-    state.status = Some(match session.detect_nerve(a, b) {
-        Ok(c) => {
-            state.draft.clear();
-            format!(
-                "Canal traced between the points, band confidence {:.0}%. A proposal: check it and drag the points where it strays.",
-                c * 100.0
-            )
-        }
-        Err(e) => format!("Canal not found: {e}"),
-    });
 }

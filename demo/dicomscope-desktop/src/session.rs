@@ -8,8 +8,6 @@ use dicomscope_core::dicom::{self, Frame, Study, StudySet, TagRow};
 use dicomscope_core::fhir::{self, FhirInput};
 use dicomscope_core::link::{self, Chain, Linkage, WorklistKeys};
 use dicomscope_core::measure::{Measurement, Spacing};
-use dicomscope_core::nerve::NerveTrace;
-use dicomscope_core::nervefind;
 use dicomscope_core::thumbnail::{thumbnail, Thumbnail};
 use dicomscope_core::view::Viewport;
 use dicomscope_core::worklist::{self, WorklistOutput};
@@ -82,9 +80,7 @@ pub struct Session {
     pub document: Option<(usize, DocumentContent)>,
     /// Measurements per (file, frame), kept while scrolling.
     marks: HashMap<(usize, u32), Vec<Measurement>>,
-    /// Nerve traces per (file, frame).
-    nerves: HashMap<(usize, u32), Vec<NerveTrace>>,
-    /// Where measurements and traces are saved, next to the study.
+    /// Where measurements are saved, next to the study.
     annotations_path: Option<PathBuf>,
     /// Local contrast enhancement in the shader.
     pub enhance: bool,
@@ -97,9 +93,6 @@ pub struct Session {
     last_tick: f64,
     /// Decoded but not yet uploaded to the GPU; the window loop takes it.
     pending: Option<Frame>,
-    /// The greyscale pixels on screen, kept for image analysis (canal
-    /// finding); `None` for colour images.
-    gray: Option<std::sync::Arc<Vec<f32>>>,
     /// Size of the image area in device pixels, kept for refits.
     canvas: (u32, u32),
 }
@@ -114,7 +107,7 @@ impl Session {
     }
 
     /// Enhancement radius in source pixels: from the pixel spacing, else a
-    /// guess that suits a panoramic image.
+    /// guess for an image without one.
     pub fn enhance_radius_px(&self) -> f32 {
         match self.frame.as_ref().and_then(|f| f.spacing) {
             Some(s) => (self.enhance_radius_mm / s.col_mm).clamp(2.0, 200.0),
@@ -169,7 +162,6 @@ impl Session {
             Ok::<_, String>(acc)
         });
         self.marks.clear();
-        self.nerves.clear();
         self.playing = false;
         self.document = None;
         self.annotations_path = paths.first().map(|p| annotations_path_for(p));
@@ -245,10 +237,6 @@ impl Session {
                 }
                 self.study = Some(study);
                 self.tags = tags;
-                self.gray = match &frame.pixels {
-                    dicomscope_core::dicom::Pixels::Gray(g) => Some(std::sync::Arc::new(g.clone())),
-                    dicomscope_core::dicom::Pixels::Rgba(_) => None,
-                };
                 self.pending = Some(frame);
                 self.error = None;
             }
@@ -447,67 +435,7 @@ impl Session {
 
     pub fn clear_measurements(&mut self) {
         self.marks.remove(&self.key);
-        self.nerves.remove(&self.key);
         self.save_annotations();
-    }
-
-    // --- nerve traces ---
-
-    pub fn nerves(&self) -> &[NerveTrace] {
-        self.nerves.get(&self.key).map(Vec::as_slice).unwrap_or(&[])
-    }
-
-    pub fn push_nerve(&mut self, t: NerveTrace) {
-        self.nerves.entry(self.key).or_default().push(t);
-        self.save_annotations();
-    }
-
-    pub fn remove_last_nerve(&mut self) {
-        if let Some(v) = self.nerves.get_mut(&self.key) {
-            v.pop();
-        }
-        self.save_annotations();
-    }
-
-    /// Move one control point of one trace; saved when the drag ends.
-    pub fn move_nerve_point(&mut self, trace: usize, point: usize, to: (f32, f32)) {
-        if let Some(p) = self
-            .nerves
-            .get_mut(&self.key)
-            .and_then(|v| v.get_mut(trace))
-            .and_then(|t| t.points.get_mut(point))
-        {
-            *p = to;
-        }
-    }
-
-    pub fn set_nerve_diameter(&mut self, trace: usize, diameter_mm: f32) {
-        if let Some(t) = self
-            .nerves
-            .get_mut(&self.key)
-            .and_then(|v| v.get_mut(trace))
-        {
-            t.diameter_mm = diameter_mm.clamp(0.5, 10.0);
-        }
-        self.save_annotations();
-    }
-
-    /// Find the canal between two points on the current image and add it
-    /// as a trace. The expected canal width comes from the pixel spacing
-    /// (3.5 mm), else a guess for a panoramic image.
-    pub fn detect_nerve(&mut self, a: (f32, f32), b: (f32, f32)) -> Result<f32, String> {
-        let (Some(gray), Some(f)) = (&self.gray, &self.frame) else {
-            return Err("no greyscale image on screen".into());
-        };
-        let canal_px = match f.spacing {
-            Some(s) => 3.5 / s.col_mm,
-            None => (f.width as f32 / 80.0).max(6.0),
-        };
-        let found =
-            nervefind::find_canal(gray, f.width as usize, f.height as usize, a, b, canal_px)?;
-        let confidence = found.confidence;
-        self.push_nerve(found.trace);
-        Ok(confidence)
     }
 
     // --- persistence ---
@@ -524,17 +452,11 @@ impl Session {
 
     fn annotations(&self) -> Annotations {
         let mut a = Annotations::default();
-        let keys: std::collections::BTreeSet<(usize, u32)> = self
-            .marks
-            .keys()
-            .chain(self.nerves.keys())
-            .copied()
-            .collect();
+        let keys: std::collections::BTreeSet<(usize, u32)> = self.marks.keys().copied().collect();
         for k in keys {
             let Some(uid) = self.sop_uid(k) else { continue };
             let entry = a.images.entry(annotations::key(&uid, k.1)).or_default();
             entry.measurements = self.marks.get(&k).cloned().unwrap_or_default();
-            entry.nerves = self.nerves.get(&k).cloned().unwrap_or_default();
         }
         a
     }
@@ -575,9 +497,6 @@ impl Session {
                 let key = (slice.file, slice.frame);
                 if !img.measurements.is_empty() {
                     self.marks.insert(key, img.measurements.clone());
-                }
-                if !img.nerves.is_empty() {
-                    self.nerves.insert(key, img.nerves.clone());
                 }
             }
         }
@@ -778,8 +697,6 @@ mod tests {
         let mut s = Session::new();
         s.set_canvas((100, 100));
         s.open_study(&path);
-        assert!(s.nerves().is_empty());
-        s.push_nerve(NerveTrace::new(vec![(0.0, 0.0), (2.0, 1.0)]));
         s.push_measurement(Measurement::Length {
             a: (0.0, 0.0),
             b: (3.0, 4.0),
@@ -792,7 +709,6 @@ mod tests {
         let mut again = Session::new();
         again.set_canvas((100, 100));
         again.open_study(&path);
-        assert_eq!(again.nerves().len(), 1);
         assert_eq!(again.measurements().len(), 1);
     }
 

@@ -95,8 +95,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Local contrast: subtract a coarse local mean and add the difference
     // back scaled. A 7x7 grid of taps with spacing radius/3 covers a window
-    // of 2*radius, enough to make a 3 mm canal's cortical lines stand out
-    // on a panoramic image without a separate blur pass.
+    // of 2*radius, enough to bring out fine low-contrast structures
+    // without a separate blur pass.
     if (u.enhance == 1u && u.color == 0u) {
         let maxi = vec2<i32>(src) - vec2<i32>(1);
         let step = max(u.radius / 3.0, 1.0);

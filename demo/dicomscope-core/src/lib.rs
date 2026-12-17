@@ -19,8 +19,6 @@ pub mod fhir;
 pub mod fs;
 pub mod link;
 pub mod measure;
-pub mod nerve;
-pub mod nervefind;
 pub mod order_gen;
 pub mod render;
 pub mod thumbnail;

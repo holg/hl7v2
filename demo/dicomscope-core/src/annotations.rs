@@ -1,10 +1,9 @@
-//! Measurements and nerve traces saved next to a study, keyed by SOP
+//! Measurements saved next to a study, keyed by SOP
 //! Instance UID and frame so they survive re-scans, renamed files and a
 //! different file order. Plain JSON; a DICOM Presentation State export is
 //! the interoperable next step.
 
 use crate::measure::Measurement;
-use crate::nerve::NerveTrace;
 use std::collections::BTreeMap;
 
 /// Everything drawn on one image.
@@ -12,13 +11,11 @@ use std::collections::BTreeMap;
 pub struct ImageAnnotations {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<Measurement>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nerves: Vec<NerveTrace>,
 }
 
 impl ImageAnnotations {
     pub fn is_empty(&self) -> bool {
-        self.measurements.is_empty() && self.nerves.is_empty()
+        self.measurements.is_empty()
     }
 }
 
@@ -54,13 +51,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_keeps_traces_and_drops_empty_images() {
+    fn round_trip_keeps_measurements_and_drops_empty_images() {
         let mut a = Annotations::default();
-        a.images
-            .entry(key("1.2.3", 0))
-            .or_default()
-            .nerves
-            .push(NerveTrace::new(vec![(1.0, 2.0), (3.0, 4.0)]));
         a.images
             .entry(key("1.2.3", 0))
             .or_default()
@@ -76,7 +68,6 @@ mod tests {
         let back = Annotations::from_json(&json).unwrap();
         assert_eq!(back.version, VERSION);
         assert_eq!(back.images.len(), 1);
-        assert_eq!(back.images["1.2.3#0"].nerves[0].points.len(), 2);
         assert!(Annotations::from_json("nope").is_err());
     }
 }
